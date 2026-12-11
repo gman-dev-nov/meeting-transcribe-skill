@@ -25,11 +25,11 @@ venv создан через `uv` — в таких окружениях `pip` �
 поломка. Ставить в него нужно так:
 
 ```bash
-uv pip install --python ~/.venvs/asr/bin/python <пакеты>
+uv pip install --python ~/.venvs/asr-v4/bin/python <пакеты>
 ```
 
-Если uv под рукой нет, а pip внутри нужен: `~/.venvs/asr/bin/python -m ensurepip
---upgrade`. Проверить происхождение venv: `cat ~/.venvs/asr/pyvenv.cfg` —
+Если uv под рукой нет, а pip внутри нужен: `~/.venvs/asr-v4/bin/python -m ensurepip
+--upgrade`. Проверить происхождение venv: `cat ~/.venvs/asr-v4/pyvenv.cfg` —
 строка `uv = …` означает, что окружение создано uv.
 
 ## «Ни один бэкенд не готов», хотя faster-whisper установлен
@@ -48,6 +48,13 @@ export WHISPER_PYTHON=$HOME/.venvs/whisper/bin/python
 Разово можно передать флагом: `dual_transcribe.py run … --whisper-python …`.
 GigaAM живёт в своём venv и настраивается переменной `GIGAAM_PYTHON`.
 
+Прямой вызов `transcribe.py`, включая `--analyze` и `--diarize-only`, не
+перезапускает себя в этом venv. Его нужно запускать выбранным интерпретатором:
+
+```bash
+"$WHISPER_PYTHON" scripts/transcribe.py "/абсолютный/путь/запись.m4a" --analyze
+```
+
 ## Один из двух ASR-процессов упал
 
 `dual_transcribe.py` останавливает второй процесс и не публикует частично
@@ -57,7 +64,7 @@ GigaAM живёт в своём venv и настраивается переме�
 Типовые проверки:
 
 ```bash
-~/.venvs/asr/bin/python3 -c "import gigaam, torch, silero_vad; print('GigaAM OK')"
+~/.venvs/asr-v4/bin/python3 -c "from gigaam import GigaAMDualASR, GigaAMVAD; print('GigaAM OK')"
 python3 scripts/transcribe.py "<путь>" --analyze
 ```
 

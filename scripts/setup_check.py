@@ -69,6 +69,14 @@ def venv_python(name: str) -> Path:
     return Path.home() / ".venvs" / name / "bin" / "python"
 
 
+def resolve_gigaam_python() -> Path:
+    configured = os.environ.get("GIGAAM_PYTHON")
+    if configured:
+        return Path(configured).expanduser()
+    current, legacy = venv_python("asr-v4"), venv_python("asr")
+    return legacy if legacy.is_file() and not current.is_file() else current
+
+
 def resolve_whisper_python() -> Path:
     """Тот же выбор интерпретатора, что делает dual_transcribe.py.
 
@@ -206,19 +214,12 @@ def main() -> int:
 
     # ---- GigaAM in its dedicated venv ----
     print("\n3) GigaAM (первая половина двойной сверки русской речи)")
-    default_gigaam_python = (
-        Path.home() / ".venvs/asr/Scripts/python.exe"
-        if os.name == "nt"
-        else Path.home() / ".venvs/asr/bin/python"
-    )
-    gigaam_python = Path(
-        os.environ.get("GIGAAM_PYTHON", str(default_gigaam_python))
-    ).expanduser()
+    gigaam_python = resolve_gigaam_python()
     has_gigaam_python = gigaam_python.is_file()
     check(
         f"Python для GigaAM: {gigaam_python}",
         has_gigaam_python,
-        "создай ~/.venvs/asr и установи GigaAM по references/setup.md",
+        "создай ~/.venvs/asr-v4 и установи GigaAM по references/setup.md",
     )
     has_gigaam = False
     if has_gigaam_python:
@@ -227,7 +228,7 @@ def main() -> int:
                 [
                     str(gigaam_python),
                     "-c",
-                    "import gigaam, torch, silero_vad; print('ok')",
+                    "from gigaam import GigaAMDualASR, GigaAMVAD",
                 ],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -238,11 +239,10 @@ def main() -> int:
         except (OSError, subprocess.TimeoutExpired):
             has_gigaam = False
         check(
-            "gigaam + torch + silero-vad доступны",
+            "GigaAM v4 и встроенный VAD доступны",
             has_gigaam,
-            "~/.venvs/asr/bin/pip install "
-            "'gigaam[torch] @ git+https://github.com/salute-developers/GigaAM.git' "
-            "silero-vad",
+            "установи GigaAM 1.0 в отдельный ~/.venvs/asr-v4 по references/setup.md. "
+            "Если задан GIGAAM_PYTHON, направь его на Python v4 или убери переменную",
         )
 
     # ---- diarizers ----
@@ -272,7 +272,7 @@ def main() -> int:
     # Приоритет в transcribe.py: whisper-cpp → faster-whisper → mlx-whisper.
     whisper_quality_usable = wcpp_has_v3 or has_mlx or has_fw
     if has_gigaam and whisper_quality_usable:
-        print("  • Русская речь: параллельные GigaAM + Whisper с LLM-сверкой.")
+        print("  • Русская речь: полные GigaAM + Whisper по очереди, затем LLM-сверка.")
     elif whisper_quality_usable:
         print("  • Русская речь: ⚠️ только Whisper; двойная сверка недоступна без GigaAM.")
     elif has_gigaam and has_wcpp_bin:
@@ -377,7 +377,7 @@ HF_TOKEN полностью бесплатный — это просто спо�
       запись на 3+ часа может упереться в OOM, особенно с pyannote.
     • Чем длиннее запись, тем выше риск залипаний.
     • Транскрипт может не влезть в один контекст для саммари —
-      Claude будет читать его частями.
+      агент будет читать его частями.
 
     Что делать:
     1) Резать ffmpeg-ом на 30–60-минутные куски (см. выше) и
@@ -401,7 +401,7 @@ HF_TOKEN полностью бесплатный — это просто спо�
                              Проект: Терапия чернилами, k8s, OpenCode."
 
        Модель начнёт распознавать эти имена/термины правильно.
-    2) Постобработка: после транскрипции Claude может выровнять
+    2) Постобработка: после транскрипции агент может выровнять
        написание по контексту — попроси его явно.
 
 📉  ТИХАЯ ИЛИ НЕРОВНАЯ ГРОМКОСТЬ
