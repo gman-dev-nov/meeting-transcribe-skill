@@ -241,7 +241,8 @@ def main() -> int:
         check(
             "GigaAM v4 и встроенный VAD доступны",
             has_gigaam,
-            "установи GigaAM 1.0 в выбранный venv по references/setup.md",
+            "установи GigaAM 1.0 в отдельный ~/.venvs/asr-v4 по references/setup.md. "
+            "Если задан GIGAAM_PYTHON, направь его на Python v4 или убери переменную",
         )
 
     # ---- diarizers ----
