@@ -28,6 +28,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -470,6 +471,8 @@ def build_comparison(
     *,
     context_padding: float = 3.0,
 ) -> dict:
+    # Повторная сверка raw использует длительность из сохранённого comparison.
+    duration = round(duration, 3)
     gigaam_words, gigaam_precision = transcript_words(gigaam_data)
     whisper_words, whisper_precision = transcript_words(whisper_data)
     precision = "word" if gigaam_precision == whisper_precision == "word" else "segment"
@@ -524,7 +527,7 @@ def build_comparison(
         "source_audio": {
             "ref": str(source_audio.expanduser().resolve()),
             "display_name": source_audio.name,
-            "duration_seconds": round(duration, 3),
+            "duration_seconds": duration,
         },
         "transcripts": {
             "gigaam": {
@@ -961,6 +964,19 @@ def run_parallel(commands: dict[str, list[str]], log_dir: Path) -> dict[str, int
     return {name: int(process.wait()) for name, process in processes.items()}
 
 
+@contextmanager
+def publication_lock(path: Path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir()
+    except FileExistsError as error:
+        raise ValueError(f"Результаты уже записываются: {path}") from error
+    try:
+        yield
+    finally:
+        path.rmdir()
+
+
 def _atomic_publish(
     staging_dir: Path,
     output_dir: Path,
@@ -997,29 +1013,33 @@ def _atomic_publish(
     for name in names[6:]:
         json.loads((staging_dir / name).read_text(encoding="utf-8"))
 
-    published: list[Path] = []
-    backups: dict[Path, Path] = {}
-    output_dir.mkdir(parents=True, exist_ok=True)
-    backup_dir = staging_dir / ".publish-backup"
-    backup_dir.mkdir()
-    try:
+    with publication_lock(output_dir / f".{stem}.asr-publish"):
         for name in names:
-            source = staging_dir / name
             destination = output_dir / name
-            if destination.exists():
-                backup = backup_dir / name
-                os.replace(destination, backup)
-                backups[destination] = backup
-            os.replace(source, destination)
-            published.append(destination)
-    except BaseException:
-        for destination in reversed(published):
-            if destination.exists():
-                os.replace(destination, staging_dir / destination.name)
-        for destination, backup in backups.items():
-            if backup.exists():
-                os.replace(backup, destination)
-        raise
+            if destination.is_symlink() or (destination.exists() and not destination.is_file()):
+                raise ValueError(f"Выходной путь занят не файлом: {destination}")
+        published: list[Path] = []
+        backups: dict[Path, Path] = {}
+        backup_dir = staging_dir / ".publish-backup"
+        backup_dir.mkdir()
+        try:
+            for name in names:
+                source = staging_dir / name
+                destination = output_dir / name
+                if destination.exists():
+                    backup = backup_dir / name
+                    os.replace(destination, backup)
+                    backups[destination] = backup
+                os.replace(source, destination)
+                published.append(destination)
+        except BaseException:
+            for destination in reversed(published):
+                if destination.exists():
+                    os.replace(destination, staging_dir / destination.name)
+            for destination, backup in backups.items():
+                if backup.exists():
+                    os.replace(backup, destination)
+            raise
     return published
 
 

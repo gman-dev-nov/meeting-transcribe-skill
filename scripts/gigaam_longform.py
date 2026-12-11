@@ -15,12 +15,13 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import math
+import shutil
+import subprocess
 import sys
 import time
 import types
 from pathlib import Path
-
-import torch
 
 
 def fmt_ts(seconds: float) -> str:
@@ -49,8 +50,32 @@ def native_silero_supported() -> bool:
         return False
 
 
+def probe_duration(path: Path) -> float:
+    """Полная длительность записи через ffprobe, иначе ValueError."""
+    ffprobe = shutil.which("ffprobe")
+    if ffprobe is None:
+        raise ValueError("ffprobe не найден в PATH")
+    try:
+        proc = subprocess.run(
+            [ffprobe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"не удалось выполнить ffprobe: {exc}") from exc
+    try:
+        duration = float(proc.stdout.strip())
+    except ValueError as exc:
+        raise ValueError(f"ffprobe не определил длительность: {proc.stderr.strip()}") from exc
+    if proc.returncode != 0 or not math.isfinite(duration) or duration < 0:
+        raise ValueError(f"ffprobe не определил длительность: {proc.stderr.strip()}")
+    return duration
+
+
 def install_silero_vad_shim() -> None:
     """Регистрирует поддельный gigaam.vad_utils с Silero вместо pyannote."""
+    import torch
+
     import gigaam
     from gigaam.preprocess import load_audio
 
@@ -218,7 +243,18 @@ def main() -> int:
         if s.text.strip()
     ]
     has_confidence = any(s["conf"] is not None for s in segments)
-    duration = segments[-1]["end"] if segments else 0.0
+    # Конец последней реплики может быть задолго до конца записи.
+    try:
+        duration = probe_duration(src)
+        duration_source = "ffprobe"
+    except ValueError as e:
+        print(
+            f"[warn] полная длительность недоступна ({e}); "
+            "считаю по концу последней реплики",
+            flush=True,
+        )
+        duration = max((segment["end"] for segment in segments), default=0.0)
+        duration_source = "speech_segments"
 
     meta = {
         "source_file": src.name,
@@ -228,6 +264,7 @@ def main() -> int:
         "fp16_encoder": args.fp16_encoder,
         "vad": vad_name,
         "language": "und" if dual_head else "ru",
+        "duration_source": duration_source,
         "duration_hms": fmt_ts(duration),
         "elapsed_seconds": round(elapsed, 1),
         "elapsed_hms": fmt_ts(elapsed),

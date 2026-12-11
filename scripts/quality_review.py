@@ -55,43 +55,49 @@ def fields(data: dict, allowed: set, required: set, label: str) -> None:
         raise ValueError(f"{label}: неверные поля")
 
 
-def publish(contents: dict, protected: set) -> None:
-    """Все проверки закончены до записи; существующие входы никогда не заменяются."""
+def publish(contents: dict, protected: set, lock: Path, *, overwrite: bool = True) -> None:
+    """Сериализует публикацию файлов одной записи и сохраняет исходные артефакты."""
     paths = [Path(path).resolve() for path in contents]
     if len(set(paths)) != len(paths) or set(paths) & protected:
         raise ValueError("Выходной путь совпадает с исходным артефактом")
-    staged, backups, published = [], {}, []
-    try:
-        for path, content in zip(paths, contents.values()):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if path.exists() and not path.is_file():
-                raise ValueError(f"Выходной путь занят не файлом: {path}")
-            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent,
-                                             prefix=f".{path.name}.", delete=False) as stream:
-                stream.write(content)
-                staged.append((Path(stream.name), path))
-            if path.exists():
-                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.backup.",
-                                                 delete=False) as backup:
-                    backup_path = Path(backup.name)
-                backups[path] = backup_path
-                shutil.copy2(path, backup_path)
-        for temporary, destination in staged:
-            temporary.replace(destination)
-            published.append(destination)
-    except BaseException:
-        for destination in reversed(published):
-            backup = backups.pop(destination, None)
-            if backup:
-                backup.replace(destination)
-            else:
-                destination.unlink(missing_ok=True)
-        raise
-    finally:
-        for temporary, _ in staged:
-            temporary.unlink(missing_ok=True)
-        for backup in backups.values():
-            backup.unlink(missing_ok=True)
+    with dual.publication_lock(lock):
+        for path in contents:
+            if path.is_symlink():
+                raise ValueError(f"Выходной путь занят симлинком: {path}")
+        if not overwrite and any(path.exists() for path in paths):
+            raise ValueError("Quality manifest/review уже существует; выберите новый output-dir")
+        staged, backups, published = [], {}, []
+        try:
+            for path, content in zip(paths, contents.values()):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                if path.exists() and not path.is_file():
+                    raise ValueError(f"Выходной путь занят не файлом: {path}")
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.",
+                                                 delete=False) as stream:
+                    staged.append((Path(stream.name), path))
+                    stream.write(content.encode("utf-8"))
+                if path.exists():
+                    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.backup.",
+                                                     delete=False) as backup:
+                        backup_path = Path(backup.name)
+                    backups[path] = backup_path
+                    shutil.copy2(path, backup_path)
+            for temporary, destination in staged:
+                temporary.replace(destination)
+                published.append(destination)
+        except BaseException:
+            for destination in reversed(published):
+                backup = backups.pop(destination, None)
+                if backup:
+                    backup.replace(destination)
+                else:
+                    destination.unlink(missing_ok=True)
+            raise
+        finally:
+            for temporary, _ in staged:
+                temporary.unlink(missing_ok=True)
+            for backup in backups.values():
+                backup.unlink(missing_ok=True)
 
 
 def canonical_transcript(path: Path, source_name: str, duration: float) -> dict:
@@ -184,13 +190,12 @@ def prepare(comparison_path: Path, discrepancy_review_path: Path,
                 "discrepancies": selected["discrepancies"], "hints": hints}
     manifest_content = dump(manifest)
     template = {"schema_version": 1, "manifest_file": str(manifest_path),
-                "manifest_sha256": hashlib.sha256(manifest_content.encode()).hexdigest(),
+                "manifest_sha256": hashlib.sha256(manifest_content.encode("utf-8")).hexdigest(),
                 "reviewed_blocks": [], "findings": [], "edits": []}
     protected = {Path(item["path"]) for item in refs.values()}
     # Подготовленный review содержит работу агента; повторный prepare её не стирает.
-    if manifest_path.exists() or review_path.exists():
-        raise ValueError("Quality manifest/review уже существует; выберите новый output-dir")
-    publish({manifest_path: manifest_content, review_path: dump(template)}, protected)
+    publish({manifest_path: manifest_content, review_path: dump(template)}, protected,
+            destination / f".{stem}.quality-publish", overwrite=False)
     return manifest_path, review_path
 
 
@@ -470,7 +475,8 @@ def render(review_path: Path, human_resolutions_path: Optional[Path] = None,
     if human_resolutions_path:
         protected.add(human_resolutions_path)
     publish({paths["findings_json"]: dump(result), paths["findings_md"]: "\n".join(lines),
-             paths["clean_md"]: header + clean + "\n", paths["changes_json"]: dump(changes)}, protected)
+             paths["clean_md"]: header + clean + "\n", paths["changes_json"]: dump(changes)},
+            protected, destination / f".{stem}.quality-publish")
     return paths
 
 

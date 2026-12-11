@@ -26,7 +26,7 @@ class QualityReviewTests(unittest.TestCase):
     def read(self, path):
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def fixture(self, segments=None, whisper=None, prepare=True):
+    def fixture(self, segments=None, whisper=None, prepare=True, duration=None):
         self.counter += 1
         directory = self.root / str(self.counter)
         directory.mkdir()
@@ -41,9 +41,11 @@ class QualityReviewTests(unittest.TestCase):
             raw[engine] = path
         audio = directory / "meeting.wav"
         audio.write_bytes(b"unused fake audio; no inference")
+        if duration is None:
+            duration = max(end for _, end, _ in segments + whisper) + 1
         comparison = dual.build_comparison(
             dual.load_transcript(raw["gigaam"]), dual.load_transcript(raw["whisper"]),
-            audio, max(end for _, end, _ in segments + whisper) + 1)
+            audio, duration)
         comparison_path = directory / "meeting.comparison.json"
         semantic_path = directory / "meeting.review.json"
         self.write(comparison_path, comparison)
@@ -100,6 +102,9 @@ class QualityReviewTests(unittest.TestCase):
     def test_prepare_covers_both_full_equal_transcripts_without_render_side_effects(self):
         fixture = self.fixture([(0, 5, "Первый блок."), (65, 70, "Второй блок.")])
         manifest = self.read(fixture["manifest"])
+        self.assertEqual(quality.dump(manifest).encode("utf-8"), fixture["manifest"].read_bytes())
+        self.assertEqual(quality.digest(fixture["manifest"]),
+                         self.read(fixture["review"])["manifest_sha256"])
         self.assertEqual([], manifest["discrepancies"])
         self.assertEqual(["B001", "B002"], [b["id"] for b in manifest["blocks"]])
         for engine in ("gigaam", "whisper"):
@@ -107,6 +112,12 @@ class QualityReviewTests(unittest.TestCase):
             self.assertEqual([0, 1], indices)
             self.assertEqual("Первый блок.\nВторой блок.", manifest["transcripts"][engine]["text"])
         self.assertFalse(list(fixture["directory"].glob("*.disagreements.*")))
+
+    def test_prepare_reuses_duration_at_millisecond_boundary(self):
+        fixture = self.fixture([(0.9994, 0.9998, "Да")], [(0.9994, 0.9998, "Нет")], duration=0.9996)
+        manifest = self.read(fixture["manifest"])
+        self.assertEqual(1.0, manifest["source_audio"]["duration_seconds"])
+        self.assertEqual(1, len(manifest["discrepancies"]))
 
     def test_equal_asr_self_correction_is_masked_and_overlapping_style_edit_skipped(self):
         fixture = self.fixture()
@@ -304,6 +315,29 @@ class QualityReviewTests(unittest.TestCase):
         self.assertTrue(failed)
         self.assertEqual(prior, {p: p.read_bytes() for p in paths.values()})
         self.assertEqual(set(paths.values()), set(output.iterdir()))
+
+    def test_concurrent_export_does_not_replace_part_of_a_draft(self):
+        fixture = self.fixture()
+        output = fixture["directory"] / "exports"
+        real_replace = Path.replace
+        rejected = False
+
+        def replace(source, destination):
+            nonlocal rejected
+            if Path(destination).name.endswith(".quality-findings.md"):
+                with self.assertRaisesRegex(ValueError, "Результаты уже записываются"):
+                    quality.render(fixture["review"], verified=True, output_dir=output)
+                rejected = True
+            return real_replace(source, destination)
+
+        with mock.patch.object(Path, "replace", replace):
+            draft = quality.render(fixture["review"], output_dir=output)
+        self.assertTrue(rejected)
+        self.assertEqual("draft", self.read(draft["findings_json"])["status"])
+        self.assertIn("Статус: draft", draft["clean_md"].read_text(encoding="utf-8"))
+        verified = quality.render(fixture["review"], verified=True, output_dir=output)
+        self.assertEqual("verified", self.read(verified["findings_json"])["status"])
+        self.assertIn("Статус: verified", verified["clean_md"].read_text(encoding="utf-8"))
 
     def test_rehashed_manifest_cannot_change_text_or_hide_discrepancies(self):
         for tamper in ("transcript", "discrepancies"):

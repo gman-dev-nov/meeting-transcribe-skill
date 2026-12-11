@@ -608,6 +608,28 @@ class RunnerTests(unittest.TestCase):
 
             self.assertEqual(list(output.iterdir()), [])
 
+    def test_publish_preserves_an_existing_directory_at_an_output_path(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            blocked = output / "meeting.whisper.transcript.md"
+            blocked.mkdir()
+            existing = blocked / "keep.txt"
+            existing.write_text("keep", encoding="utf-8")
+            with tempfile.TemporaryDirectory(dir=output) as staging_path:
+                staging = Path(staging_path)
+                for engine in ("gigaam", "whisper"):
+                    for suffix in ("json", "md", "srt"):
+                        (staging / f"meeting.{engine}.transcript.{suffix}").write_text(
+                            '{"segments": []}', encoding="utf-8"
+                        )
+                (staging / "meeting.comparison.json").write_text("{}", encoding="utf-8")
+                (staging / "meeting.review-template.json").write_text("{}", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "Выходной путь занят"):
+                    dual._atomic_publish(staging, output, "meeting")
+
+            self.assertEqual("keep", existing.read_text(encoding="utf-8"))
+            self.assertEqual([blocked], list(output.iterdir()))
+
     def test_publish_rolls_back_if_replacement_fails_midway(self):
         with (
             tempfile.TemporaryDirectory() as staging_raw,

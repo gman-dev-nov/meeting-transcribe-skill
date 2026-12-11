@@ -26,8 +26,10 @@ class LongformReleaseTests(unittest.TestCase):
         self.sdk.load_model = mock.Mock(return_value=self.model)
         spec = importlib.util.spec_from_file_location("longform", SCRIPT)
         self.longform = importlib.util.module_from_spec(spec)
-        with mock.patch.dict(sys.modules, {"torch": ModuleType("torch")}):
-            spec.loader.exec_module(self.longform)
+        spec.loader.exec_module(self.longform)
+        probe = mock.patch.object(self.longform, "probe_duration", return_value=60.0)
+        self.probe = probe.start()
+        self.addCleanup(probe.stop)
 
     def run_main(self, result, *flags, native_silero=False):
         if isinstance(self.model.transcribe_longform, mock.Mock):
@@ -53,6 +55,9 @@ class LongformReleaseTests(unittest.TestCase):
         )
         self.shim.assert_not_called()
         self.assertEqual(data["metadata"]["vad"], "gigaam-vad")
+        self.probe.assert_called_once_with(self.audio.resolve())
+        self.assertEqual(data["metadata"]["duration_seconds"], 60.0)
+        self.assertEqual(data["metadata"]["duration_source"], "ffprobe")
         segment, = data["segments"]
         self.assertEqual(segment["text"], "Привет!")
         self.assertEqual(segment["words"], [
@@ -76,8 +81,18 @@ class LongformReleaseTests(unittest.TestCase):
 
     def test_v4_with_no_speech_writes_an_empty_transcript(self):
         empty = SimpleNamespace(segments=[])
-        self.assertEqual(self.run_main({"e2e": empty, "raw": empty})["segments"], [])
+        data = self.run_main({"e2e": empty, "raw": empty})
+        self.assertEqual(data["segments"], [])
+        self.assertEqual(data["metadata"]["duration_seconds"], 60.0)
+        self.assertEqual(data["metadata"]["duration_hms"], "00:01:00")
         self.assertEqual(self.audio.with_suffix(".transcript.srt").read_bytes(), b"")
+
+    def test_ffprobe_failure_keeps_an_estimate_from_speech(self):
+        self.probe.side_effect = ValueError("ffprobe недоступен")
+        segment = SimpleNamespace(text="Привет!", start=12.4, end=13.2, words=[])
+        data = self.run_main({"e2e": SimpleNamespace(segments=[segment])})
+        self.assertEqual(data["metadata"]["duration_seconds"], 13.2)
+        self.assertEqual(data["metadata"]["duration_source"], "speech_segments")
 
     def test_v3_returns_single_result_on_new_sdk(self):
         seg = SimpleNamespace(text="Тест.", start=0.2, end=1.0, words=[])
